@@ -285,23 +285,61 @@ static uint64_t mix(uint64_t h, uint64_t w)
  * only has to catch a torn or damaged record, and each build of ocerz keeps
  * its own store, so no record written with the old sum is ever read with this.
  */
+/* CRC32C (Castagnoli) per 8-byte word: the ARMv8.0 baseline has no CRC instruction, so use it only when the CPU
+ * reports HWCAP_CRC32 (Snapdragon 680 / 685 do); otherwise the same result is computed in software. */
+static uint32_t crc32cd_sw(uint32_t c, uint64_t w)
+{
+    uint8_t b[8];
+    memcpy(b, &w, 8);
+    for (int i = 0; i < 8; i++) {
+        c ^= b[i];
+        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0x82f63b78u & (uint32_t)-(int32_t)(c & 1));
+    }
+    return c;
+}
+
+#if defined(__aarch64__)
+#include <sys/auxv.h>
+#ifndef HWCAP_CRC32
+#define HWCAP_CRC32 (1UL << 7)
+#endif
+__attribute__((target("crc"))) static uint32_t crc32cd_hw(uint32_t c, uint64_t w)
+{
+    return __crc32cd(c, w);
+}
+static int crc32c_supported(void)
+{
+    return (getauxval(AT_HWCAP) & HWCAP_CRC32) != 0;
+}
+#else
+static uint32_t crc32cd_hw(uint32_t c, uint64_t w) { return crc32cd_sw(c, w); }
+static int crc32c_supported(void) { return 0; }
+#endif
+
 static uint64_t stored_sum(const TcStored *z)
 {
     const uint8_t *p = (const uint8_t *)(z + 1);
     size_t n = z->size - sizeof *z;
     uint32_t c0 = 0x452821e6u, c1 = 0x38d01377u, c2 = 0xbe5466cfu;
     uint64_t w0, w1, w2;
+    const int hw = crc32c_supported();
     for (; n >= 24; p += 24, n -= 24) {
         memcpy(&w0, p, 8);
         memcpy(&w1, p + 8, 8);
         memcpy(&w2, p + 16, 8);
-        c0 = __crc32cd(c0, w0);
-        c1 = __crc32cd(c1, w1);
-        c2 = __crc32cd(c2, w2);
+        if (hw) {
+            c0 = crc32cd_hw(c0, w0);
+            c1 = crc32cd_hw(c1, w1);
+            c2 = crc32cd_hw(c2, w2);
+        } else {
+            c0 = crc32cd_sw(c0, w0);
+            c1 = crc32cd_sw(c1, w1);
+            c2 = crc32cd_sw(c2, w2);
+        }
     }
     for (; n >= 8; p += 8, n -= 8) {
         memcpy(&w0, p, 8);
-        c0 = __crc32cd(c0, w0);
+        c0 = hw ? crc32cd_hw(c0, w0) : crc32cd_sw(c0, w0);
     }
     uint64_t h = mix(mix(0x452821e638d01377ull, z->key), ((uint64_t)z->raw << 32) | z->zlen);
     return mix(mix(h, ((uint64_t)c0 << 32) | c1), c2);
