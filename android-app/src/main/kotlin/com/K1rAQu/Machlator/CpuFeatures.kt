@@ -3,10 +3,10 @@ package com.K1rAQu.Machlator
 import java.io.File
 
 /**
- * Whether the phone's processor knows the commands that the runtime and every Mac game for Apple Silicon are made of. The
- * games are built for the M1 and use ARMv8.1's atomic commands (LSE) throughout, and so is libmachlator.so: on an ARMv8.0
- * processor (Cortex-A53 / A73: Snapdragon 680 and 685) the launcher itself closed with SIGILL as soon as it had a game to show
- * (issues 146, 162 and 242). [LibraryActivity] and [MainActivity] ask here before anything loads the library.
+ * Whether the phone's processor knows ARMv8.1's atomic commands (LSE). Mac games for Apple Silicon use them throughout, and
+ * ARMv8.0 phones (Cortex-A53 / A73: Snapdragon 680 and 685) close with SIGILL on them (issues 146, 162 and 242).
+ * The runtime is now built for ARMv8.0 and LSE-Emu emulates the games' LSE instructions, so this is kept for information
+ * only: [OldProcessorActivity.instead] no longer blocks ARMv8.0 phones.
  */
 object CpuFeatures {
     /** The kernel's word for LSE in the "Features" lines of /proc/cpuinfo. */

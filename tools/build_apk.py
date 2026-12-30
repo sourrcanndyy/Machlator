@@ -48,14 +48,12 @@ OBJ_CACHE = ROOT / "work" / "obj_cache"
 SYMBOLS_DIR = ROOT / "work" / "symbols"
 
 TARGET = "--target=aarch64-linux-android34"
-# CPU baseline of every native library (docs/runtime-audit.md, 3.8; android-app/CMakeLists.txt has the same flag). The
-# NDK default is plain ARMv8.0, where each std::atomic read-modify-write / compare-exchange is a call into an outline
-# helper (__aarch64_ldadd8_acq_rel, __aarch64_cas8_acq ...) that checks for LSE at run time. The game binary itself needs
-# ARMv8.5, so every phone that can run it has LSE (v8.1) and RCpc (LDAPR): with them the compiler puts ldadd / cas /
-# swp / ldapr inline. Covers C, C++ and the inline / top-level asm (same integrated assembler; it only accepts more).
+# CPU baseline of every native library (android-app/CMakeLists.txt has the same flag): ARMv8.0-A, so the runtime runs
+# on Snapdragon 680 / 685 phones. The NDK's outline atomics check HWCAP_ATOMICS at run time and use LL/SC where the CPU
+# has no LSE. LSE instructions of Mac games are emulated by runtime/third_party/lse_emu (the mlr_lse_emu C target).
 # -fno-emulated-tls: real ELF thread-locals (Android 10+; minSdk is 31). The NDK's default is a call of
 # __emutls_get_address for each access, and that one allocates with malloc.
-ARCH_FLAGS = ["-march=armv8.2-a+lse+rcpc", "-fno-emulated-tls"]
+ARCH_FLAGS = ["-march=armv8-a", "-fno-emulated-tls"]
 CMAKE_LISTS = APP_DIR / "CMakeLists.txt"
 RES_DIR = APP_DIR / "src" / "main" / "res"
 # Licence texts shipped inside the APK (assets/licenses/): the APK carries GPL-3.0 code (libmlr_lsfg.so, libmlr_fsr4lite.so) and
@@ -69,6 +67,7 @@ LICENSE_FILES = [
     (ROOT / "runtime" / "third_party" / "dxbc" / "LICENSE.md", "DXVK-zlib.txt"),
     (ROOT / "runtime" / "third_party" / "fsr3" / "LICENSE.txt", "AMD-FidelityFX-MIT.txt"),
     (ROOT / "runtime" / "third_party" / "fsr4lite" / "AMD-FidelityFX-SDK-MIT.txt", "AMD-FidelityFX-SDK-MIT.txt"),
+    (ROOT / "runtime" / "third_party" / "lse_emu" / "LICENSE", "LSE-Emu-GPL-3.0.txt"),
 ]
 
 # The calls of libmachlator.so that pass the heap check first (runtime/core/heap_guard.cpp, off unless the launcher's
@@ -77,14 +76,15 @@ HEAP_GUARD_WRAP = ("malloc", "calloc", "realloc", "free", "posix_memalign", "mal
 
 # Set by configure_toolchain() from tools/toolchain.py (found on this machine or downloaded into .deps/).
 TC: toolchain.Toolchain
-CLANGXX = LLVM_STRIP = KOTLINC = KOTLIN_STDLIB = AAPT2 = D8 = ZIPALIGN = APKSIGNER = ADB = KEYTOOL = PLATFORM_JAR = \
+CLANG = CLANGXX = LLVM_STRIP = KOTLINC = KOTLIN_STDLIB = AAPT2 = D8 = ZIPALIGN = APKSIGNER = ADB = KEYTOOL = PLATFORM_JAR = \
     Path()
 
 
 def configure_toolchain(tc: toolchain.Toolchain) -> None:
-    global TC, CLANGXX, LLVM_STRIP, KOTLINC, KOTLIN_STDLIB, AAPT2, D8, ZIPALIGN, APKSIGNER, ADB, KEYTOOL, PLATFORM_JAR
+    global TC, CLANG, CLANGXX, LLVM_STRIP, KOTLINC, KOTLIN_STDLIB, AAPT2, D8, ZIPALIGN, APKSIGNER, ADB, KEYTOOL, PLATFORM_JAR
     TC = tc
     # The compiler binary itself with --target (not the aarch64-...-clang++.cmd wrapper): arguments reach it unchanged.
+    CLANG = tc.ndk_tool("clang")
     CLANGXX = tc.ndk_tool("clang++")
     LLVM_STRIP = tc.ndk_tool("llvm-strip")
     KOTLINC = tc.kotlinc
@@ -205,7 +205,8 @@ def dep_files(dep_path: Path) -> list[Path] | None:
     return [Path(d) for d in deps]
 
 
-def compile_units(sources: list[Path], flags: list[str], per_file: dict[str, list[str]], tag: str) -> list[Path]:
+def compile_units(sources: list[Path], flags: list[str], per_file: dict[str, list[str]], tag: str,
+                  compiler: Path | None = None) -> list[Path]:
     """Compiles what changed (source, any header it includes, or its command line), in parallel. Returns the objects."""
     obj_dir = OBJ_CACHE / tag
     obj_dir.mkdir(parents=True, exist_ok=True)
@@ -214,7 +215,7 @@ def compile_units(sources: list[Path], flags: list[str], per_file: dict[str, lis
     for src in sources:
         stem = f"{src.stem}_{hashlib.sha1(str(src).encode()).hexdigest()[:8]}"
         obj, dep, cmd_file = obj_dir / f"{stem}.o", obj_dir / f"{stem}.d", obj_dir / f"{stem}.cmd"
-        cmd = [str(CLANGXX), TARGET, *flags, *per_file.get(src.name, []), "-c", str(src), "-o", str(obj),
+        cmd = [str(compiler or CLANGXX), TARGET, *flags, *per_file.get(src.name, []), "-c", str(src), "-o", str(obj),
                "-MMD", "-MF", str(dep)]
         objs.append(obj)
         fresh = obj.is_file() and cmd_file.is_file() and cmd_file.read_text(encoding="utf-8") == "\n".join(cmd)
@@ -585,6 +586,18 @@ def main() -> int:
                                f"-DMLR_MSL_TRANSLATOR_ID=0x{msl_translator_id()}ULL",
                                f"-DMLR_MESH_TRANSLATOR_ID=0x{mesh_translator_id()}ULL"]},
         "machlator",
+    )
+    # 1a. ARMv8.0 LSE emulation: runtime/third_party/lse_emu/lse_emu.c, a C target compiled with clang as C (not clang++
+    # as C++20) and linked into libmachlator.so. Android only (the Linux host build does not read mlr_lse_emu).
+    lse_emu_sources = cmake_sources("mlr_lse_emu", keyword="STATIC")
+    objs += compile_units(
+        lse_emu_sources,
+        ["-std=gnu11", "-O2", *ARCH_FLAGS, "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers",
+         "-fPIC", "-gline-tables-only", "-fno-omit-frame-pointer", "-DNDEBUG", "-mno-outline-atomics",
+         f"-I{ROOT / 'runtime'}"],
+        {},
+        "mlr_lse_emu",
+        compiler=CLANG,
     )
     link_and_strip(
         objs,

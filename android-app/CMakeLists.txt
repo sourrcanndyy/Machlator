@@ -6,12 +6,13 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(RUNTIME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../runtime")
 
-# CPU baseline of every library below, the same as ARCH_FLAGS in tools/build_apk.py (docs/runtime-audit.md, 3.8): LSE
-# atomics (ldadd / cas / swp) and LDAPR inline instead of the NDK's ARMv8.0 outline helpers (__aarch64_ldadd8_acq_rel
-# ...). The game binary itself needs ARMv8.5. add_compile_options reaches C, C++ and asm of the targets declared after it.
+# CPU baseline of every library below, the same as ARCH_FLAGS in tools/build_apk.py: ARMv8.0-A, so the runtime itself runs
+# on Snapdragon 680 / 685 phones. The NDK's outline atomics check HWCAP_ATOMICS at run time and use LL/SC where the CPU
+# has no LSE. Mac games use ARMv8.1 LSE instructions; on an ARMv8.0 CPU the lse_emu target below emulates them through
+# a SIGILL handler. add_compile_options reaches C, C++ and asm of the targets declared after it.
 # -fno-emulated-tls: real ELF thread-locals (Android 10+; minSdk is 31). The NDK's default is a call of
 # __emutls_get_address for each access, and that one allocates with malloc.
-add_compile_options(-march=armv8.2-a+lse+rcpc -fno-emulated-tls -gline-tables-only -fno-omit-frame-pointer)
+add_compile_options(-march=armv8-a -fno-emulated-tls -gline-tables-only -fno-omit-frame-pointer)
 
 # The source lists of the add_library() calls and of target_sources(machlator ...) below are the single description of
 # what goes into the native libraries: tools/build_apk.py (the build that produces every APK) reads them from this
@@ -185,6 +186,20 @@ target_sources(machlator PRIVATE
     "${RUNTIME_DIR}/profiles/nba2k/nba2k_profile.cpp"
     "${RUNTIME_DIR}/profiles/sniperelite4/sniperelite4_profile.cpp"
 )
+
+# LSE emulation for ARMv8.0-A CPUs (Snapdragon 680 / 685): third_party/lse_emu/lse_emu.c, compiled as C (not C++), as a
+# static C target linked into libmachlator.so only. Its constructor installs a SIGILL handler (when HWCAP_ATOMICS is absent)
+# before any game code runs, and it interposes sigaction so the runtime's own SIGILL crash handler stays behind it.
+# Android only: linux/build_linux.py does not read this target.
+if(ANDROID)
+    add_library(mlr_lse_emu STATIC
+        "${RUNTIME_DIR}/third_party/lse_emu/lse_emu.c"
+    )
+    set_target_properties(mlr_lse_emu PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
+    target_compile_options(mlr_lse_emu PRIVATE -march=armv8-a -mno-outline-atomics -O2 -fPIC
+        -Wno-unused-parameter -gline-tables-only -fno-omit-frame-pointer)
+    target_link_libraries(machlator PRIVATE mlr_lse_emu)
+endif()
 
 target_include_directories(machlator PRIVATE "${RUNTIME_DIR}")
 # Nothing interposes the runtime's exported symbols (the guest binds through SymbolResolver, not ELF lookup), so

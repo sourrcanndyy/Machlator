@@ -23,7 +23,7 @@ HOST_DIR = ROOT / "linux" / "host"
 OUT_DIR = ROOT / "linux" / "out"
 CXX_ROOT = Path("/opt/ndkcxx")
 TARGET = "--target=aarch64-linux-gnu"
-ARCH_FLAGS = ["-march=armv8.2-a+lse+rcpc"]
+ARCH_FLAGS = ["-march=armv8-a"]
 ANDROID_ONLY = {"jni_bridge.cpp", "vk_driver_loader.cpp"}
 GRADLE_KTS = ROOT / "android-app" / "build.gradle.kts"
 STEAM_DIR = ROOT / "linux" / "steam"

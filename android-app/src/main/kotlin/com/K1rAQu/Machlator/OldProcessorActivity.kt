@@ -10,16 +10,14 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 
-/** All the launcher has to say on a phone whose processor cannot run Mac games ([CpuFeatures]): why, and a way out. */
+/**
+ * Information page for ARMv8.0 phones ([CpuFeatures]). Since 0.6.63 the launcher no longer blocks these phones: LSE
+ * instructions are emulated by LSE-Emu, so the page is not opened automatically and players can still try to run games.
+ */
 class OldProcessorActivity : Activity() {
     companion object {
-        /** True: this phone cannot run the launcher's library, [from] is closed and this page is up in its place. */
-        fun instead(from: Activity): Boolean {
-            if (!CpuFeatures.tooOld) return false
-            from.startActivity(Intent(from, OldProcessorActivity::class.java))
-            from.finish()
-            return true
-        }
+        /** Warning only: never blocks the launcher, so ARMv8.0 devices can still try to run games. */
+        fun instead(@Suppress("UNUSED_PARAMETER") from: Activity): Boolean = false
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -1,0 +1,49 @@
+# Builds a debug-signed Machlator APK on every push / pull request and uploads it as an artifact.
+# No private signing secret is needed: tools/build_apk.py generates work/debug.keystore when it is missing.
+# Python 3.12+ is required (tools/launcher_strings.py uses backslashes inside f-strings). JDK 17 runs kotlinc/d8/apksigner.
+name: Build APK
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Toolchain cache (Kotlin, Android SDK / NDK)
+        uses: actions/cache@v4
+        with:
+          path: .deps
+          key: apk-toolchain-${{ hashFiles('tools/toolchain.py') }}
+
+      - name: Build the APK
+        env:
+          MACHLATOR_FULL_SPEED: "1"
+          MACHLATOR_PINNED_KOTLIN: "1"
+        run: python tools/build_apk.py --accept-licenses
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: machlator-debug-apk
+          path: work/*.apk
+          if-no-files-found: error
