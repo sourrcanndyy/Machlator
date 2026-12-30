@@ -1,6 +1,12 @@
 // What the ways to keep x86's order of memory cost on each kind of core of this phone (speed_test.cpp, into the log only):
 // the translator writes a load as ldapr and a store as stlr, and which stores that slows down differs from core to core.
 #if defined(__aarch64__)
+// ARMv8.0-A (Snapdragon 680 / 685) has no RCpc: ldapr is ARMv8.3-RCpc, so use ldar there.
+#if defined(__ARM_FEATURE_RCPC)
+#define MLR_LDAPR "ldapr"
+#else
+#define MLR_LDAPR "ldar"
+#endif
 struct OrderCost {
     const char* name;
     void (*run)(uint8_t* memory, long times);  // eight accesses, or pairs of them, a time
@@ -17,10 +23,10 @@ struct OrderCost {
 constexpr OrderCost kOrderCosts[] = {
     // a counter in memory
     MLR_COST("counter plain", "ldr w11, [%[p]]\nadd w11, w11, #1\nstr w11, [%[p]]\n"),
-    MLR_COST("counter acquire+release", "ldapr w11, [%[p]]\nadd w11, w11, #1\nstlr w11, [%[p]]\n"),
+    MLR_COST("counter acquire+release", MLR_LDAPR " w11, [%[p]]\nadd w11, w11, #1\nstlr w11, [%[p]]\n"),
     MLR_COST("counter plain+release", "ldr w11, [%[p]]\nadd w11, w11, #1\nstlr w11, [%[p]]\n"),
-    MLR_COST("counter acquire+plain", "ldapr w11, [%[p]]\nadd w11, w11, #1\nstr w11, [%[p]]\n"),
-    MLR_COST("counter acquire+barrier", "ldapr w11, [%[p]]\nadd w11, w11, #1\ndmb ishst\nstr w11, [%[p]]\n"),
+    MLR_COST("counter acquire+plain", MLR_LDAPR " w11, [%[p]]\nadd w11, w11, #1\nstr w11, [%[p]]\n"),
+    MLR_COST("counter acquire+barrier", MLR_LDAPR " w11, [%[p]]\nadd w11, w11, #1\ndmb ishst\nstr w11, [%[p]]\n"),
     // an array written
     MLR_COST("write plain", MLR_NEXT("4") "str w9, [x10]\n"),
     MLR_COST("write release", MLR_NEXT("4") "stlr w9, [x10]\n"),
@@ -29,14 +35,14 @@ constexpr OrderCost kOrderCosts[] = {
     MLR_COST("write bytes release", MLR_NEXT("1") "stlrb w9, [x10]\n"),
     // and read
     MLR_COST("read plain", MLR_NEXT("4") "ldr w11, [x10]\n"),
-    MLR_COST("read acquire", MLR_NEXT("4") "ldapr w11, [x10]\n"),
+    MLR_COST("read acquire", MLR_NEXT("4") MLR_LDAPR " w11, [x10]\n"),
     // one read and one written, 16 KB apart
     MLR_COST("copy plain", MLR_NEXT("8") "add x12, x10, #0x4000\nldr x11, [x10]\nstr x11, [x12]\n"),
-    MLR_COST("copy acquire+release", MLR_NEXT("8") "add x12, x10, #0x4000\nldapr x11, [x10]\nstlr x11, [x12]\n"),
-    MLR_COST("copy acquire+plain", MLR_NEXT("8") "add x12, x10, #0x4000\nldapr x11, [x10]\nstr x11, [x12]\n"),
+    MLR_COST("copy acquire+release", MLR_NEXT("8") "add x12, x10, #0x4000\n" MLR_LDAPR " x11, [x10]\nstlr x11, [x12]\n"),
+    MLR_COST("copy acquire+plain", MLR_NEXT("8") "add x12, x10, #0x4000\n" MLR_LDAPR " x11, [x10]\nstr x11, [x12]\n"),
     // what was written 32 bytes ago read again
     MLR_COST("reread plain", MLR_NEXT("8") "add x12, x10, #0x20\nldr x11, [x10]\nstr x11, [x12]\n"),
-    MLR_COST("reread acquire+release", MLR_NEXT("8") "add x12, x10, #0x20\nldapr x11, [x10]\nstlr x11, [x12]\n"),
+    MLR_COST("reread acquire+release", MLR_NEXT("8") "add x12, x10, #0x20\n" MLR_LDAPR " x11, [x10]\nstlr x11, [x12]\n"),
     // the barriers themselves
     MLR_COST("barriers of a loop", "dmb ishld\ndmb ishst\n"),
     MLR_COST("full barrier", "dmb ish\n"),
@@ -44,6 +50,7 @@ constexpr OrderCost kOrderCosts[] = {
 #undef MLR_NEXT
 #undef MLR_COST
 #undef MLR_EIGHT
+#undef MLR_LDAPR
 
 double order_cost_of(const OrderCost& c, uint8_t* memory) {
     constexpr long kTimes = 6000;
